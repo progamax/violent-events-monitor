@@ -11,7 +11,10 @@ function App() {
 
   useEffect(() => {
     async function fetchEvents() {
-      const { data, error } = await supabase.from('events').select('*');
+      const { data, error } = await supabase
+        .from('events')
+        .select('*')
+        .order('date', { ascending: false });
       if (error) {
         console.error('Error fetching events:', error);
       } else if (data) {

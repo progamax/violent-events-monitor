@@ -1,5 +1,5 @@
 import type { ViolenceEvent } from '../types';
-import { Search, ShieldAlert } from 'lucide-react';
+import { Search, ShieldAlert, ExternalLink } from 'lucide-react';
 
 interface SidebarProps {
     events: ViolenceEvent[];
@@ -64,7 +64,19 @@ export function Sidebar({ events, onFilterChange }: SidebarProps) {
                         <h3 className="font-semibold text-sm text-slate-900 mb-1">{event.title}</h3>
                         <p className="text-xs text-gray-500 line-clamp-2">{event.description}</p>
                         <div className="mt-2 flex items-center justify-between">
-                            <span className="text-xs text-slate-400">{event.location_name}</span>
+                            <div className="flex items-center gap-2">
+                                <span className="text-xs text-slate-400">{event.location_name}</span>
+                                <a
+                                    href={event.source_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-slate-400 hover:text-blue-500 transition-colors"
+                                    onClick={(e) => e.stopPropagation()}
+                                    title="Voir la source"
+                                >
+                                    <ExternalLink className="h-3 w-3" />
+                                </a>
+                            </div>
                             <div className="flex gap-1" title={`Gravité: ${event.severity}/5`}>
                                 {[...Array(5)].map((_, i) => (
                                     <div key={i} className={`h-1.5 w-1.5 rounded-full ${i < event.severity ? 'bg-red-500' : 'bg-gray-200'}`} />
