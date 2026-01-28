@@ -13,7 +13,7 @@ create table public.events (
   longitude float not null,
   -- PostGIS geometry column
   coordinates geometry(Point, 4326), 
-  source_url text,
+  source_url text unique,
   source_name text,
   category text check (category in ('Emeute', 'Agression', 'Manifestation', 'Autre')),
   severity int check (severity >= 1 and severity <= 5),
