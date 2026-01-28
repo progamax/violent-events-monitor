@@ -32,7 +32,8 @@ const SEARCH_QUERIES = [
 ];
 
 async function fetchGoogleNewsRSS(query: string) {
-    const encodedQuery = encodeURIComponent(query);
+    // Force Google News to return only articles from the last 48 hours (when:2d)
+    const encodedQuery = encodeURIComponent(query + " when:2d");
     const url = `https://news.google.com/rss/search?q=${encodedQuery}&hl=fr&gl=FR&ceid=FR:fr`;
     
     try {
@@ -66,12 +67,22 @@ async function analyzeWithGemini(text: string, sourceDate: string) {
   try {
     const prompt = `
       Analyze the following news snippet to extract details about a violent event or public disturbance in France.
-      The event must be RECENT (check date if provided in text, otherwise assume relevant).
+      CRITICAL: The event must be happening NOW or VERY RECENTLY (within the last 48 hours).
+      
+      STRICTLY EXCLUDE:
+      - Legal proceedings (trials, verdicts, court cases, 'procès', 'condamnation', 'assises').
+      - Administrative responses to past events (repairs, reconstruction, 'travaux', 'indemnisation').
+      - Commemorations, anniversaries, or tributes ('hommage').
+      - Opinion pieces or analysis of past waves of violence.
+      - Vague fears of future violence without a specific active incident.
+
+      If the text is about a trial regarding a past riot, return NULL.
+      If the text is about repairing a building burnt last year, return NULL.
       
       Return the result strictly as a JSON object matching this schema:
       ${schemaDescription}
       
-      If the text does NOT contain a relevant violent event (e.g. opinion piece, old archive, or unrelated topic), return null.
+      If the text does NOT contain a relevant, active, or recent violent event, return null.
       
       News Date: ${sourceDate}
       News Snippet:
@@ -79,7 +90,7 @@ async function analyzeWithGemini(text: string, sourceDate: string) {
     `;
 
     const response = await aiClient.models.generateContent({
-      model: 'gemini-3-flash-preview',
+      model: 'gemma-3-27b-it',
       contents: [
         {
           role: 'user',
