@@ -1,96 +1,154 @@
 
 import { createClient } from '@supabase/supabase-js';
+import { GoogleGenAI } from '@google/genai';
+import dotenv from 'dotenv';
+import path from 'path';
+import Parser from 'rss-parser';
+
+// Load .env from the scripts directory
+dotenv.config({ path: path.resolve(process.cwd(), 'scripts/.env') });
 
 // Configuration
 const SUPABASE_URL = process.env.VITE_SUPABASE_URL;
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY; // Requires Service Role Key for writing
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 
-if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY) {
-  console.error('Error: Missing VITE_SUPABASE_URL or SUPABASE_SERVICE_KEY in .env');
-  console.log('Please create a .env file with your Supabase credentials.');
+if (!SUPABASE_URL || !SUPABASE_SERVICE_KEY || !GEMINI_API_KEY) {
+  console.error('Error: Missing VITE_SUPABASE_URL, SUPABASE_SERVICE_KEY, or GEMINI_API_KEY in .env');
   process.exit(1);
 }
 
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+const aiClient = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+const parser = new Parser();
 
-// Mock Data Feed (Simulated RSS or API response)
-const rawFeed = [
-  {
-    text: "ALERTE: Des violences urbaines signalées ce soir à Marseille près du Vieux-Port. Plusieurs poubelles incendiées et vitrines brisées.",
-    source: "Twitter @AlerteFrance",
-    url: "https://twitter.com/example/1",
-    date: new Date().toISOString()
-  },
-  {
-    text: "Grande manifestation pacifique prévue demain à Paris Bastille, mais risques de débordements en fin de cortège selon la préfecture.",
-    source: "Le Monde",
-    url: "https://lemonde.fr/example",
-    date: new Date().toISOString()
-  }
+// Keywords to search in Google News
+// We focus on events in France
+const SEARCH_QUERIES = [
+    "violences urbaines France",
+    "émeutes France",
+    "manifestation débordements France",
+    "affrontements police France"
 ];
 
-// Mock LLM Analysis Function
-// In a real scenario, this would call OpenAI/Gemini API
-async function analyzeWithAI(text: string) {
-  console.log(`🤖 Analyzing text with AI: "${text.substring(0, 50)}..."`);
-  
-  // Simulation of AI latency
-  await new Promise(resolve => setTimeout(resolve, 1000));
+async function fetchGoogleNewsRSS(query: string) {
+    const encodedQuery = encodeURIComponent(query);
+    const url = `https://news.google.com/rss/search?q=${encodedQuery}&hl=fr&gl=FR&ceid=FR:fr`;
+    
+    try {
+        console.log(`📡 Fetching RSS for: "${query}"`);
+        const feed = await parser.parseURL(url);
+        return feed.items;
+    } catch (error) {
+        console.error(`❌ Error fetching RSS for ${query}:`, error);
+        return [];
+    }
+}
 
-  if (text.includes("Marseille")) {
-    return {
-      title: "Violences Urbaines - Marseille",
-      description: "Incendies de poubelles et dégradations de vitrines signalés.",
-      category: 'Emeute',
-      severity: 4,
-      location_name: "Marseille, Vieux-Port",
-      lat: 43.2951,
-      lon: 5.3744
-    };
-  } else if (text.includes("Paris")) {
-    return {
-      title: "Risque de débordements - Manifestation",
-      description: "Manifestation avec risque de tensions en fin de cortège.",
-      category: 'Manifestation',
-      severity: 2,
-      location_name: "Paris, Place de la Bastille",
-      lat: 48.8530,
-      lon: 2.3690
-    };
+// Schema for the expected JSON output
+const schemaDescription = `
+{
+  "title": "Short title of the event",
+  "description": "Brief description of what happened",
+  "category": "One of: Emeute, Agression, Manifestation, Autre",
+  "severity": number (1-5),
+  "location_name": "City and specific place",
+  "lat": number (latitude),
+  "lon": number (longitude)
+}
+`;
+
+async function analyzeWithGemini(text: string, sourceDate: string) {
+  // Truncate text to avoid Huge input if RSS content is large (usually snippet is short)
+  const safeText = text.substring(0, 1000);
+  console.log(`🤖 Analyzing text with Gemini: "${safeText.substring(0, 50)}..."`);
+  
+  try {
+    const prompt = `
+      Analyze the following news snippet to extract details about a violent event or public disturbance in France.
+      The event must be RECENT (check date if provided in text, otherwise assume relevant).
+      
+      Return the result strictly as a JSON object matching this schema:
+      ${schemaDescription}
+      
+      If the text does NOT contain a relevant violent event (e.g. opinion piece, old archive, or unrelated topic), return null.
+      
+      News Date: ${sourceDate}
+      News Snippet:
+      "${safeText}"
+    `;
+
+    const response = await aiClient.models.generateContent({
+      model: 'gemini-3-flash-preview',
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: prompt }]
+        }
+      ]
+    });
+    
+    const textResponse = response.text; 
+    
+    if (!textResponse) return null;
+
+    // Clean up potential markdown code blocks in response
+    const jsonString = textResponse.replace(/```json/g, '').replace(/```/g, '').trim();
+    
+    if (jsonString === 'null') return null;
+
+    return JSON.parse(jsonString);
+
+  } catch (error) {
+    console.warn("⚠️ Error analyzing with Gemini:", error);
+    return null;
   }
-  return null;
 }
 
 async function runIngestion() {
-  console.log('🚀 Starting ingestion pipeline...');
+  console.log('🚀 Starting ingestion pipeline with Real RSS & Gemini...');
 
-  for (const item of rawFeed) {
-    const analysis = await analyzeWithAI(item.text);
-    
-    if (analysis) {
-        console.log(`✅ Event detected: ${analysis.title}`);
+  for (const query of SEARCH_QUERIES) {
+      const articles = await fetchGoogleNewsRSS(query);
+      console.log(`Found ${articles.length} articles for query "${query}"`);
+
+      // Limit to 5 per query to avoid burning quota during dev
+      const recentArticles = articles.slice(0, 5); 
+
+      for (const item of recentArticles) {
+        const textToAnalyze = `${item.title}. ${item.contentSnippet || item.content || ''}`;
+        const analysis = await analyzeWithGemini(textToAnalyze, item.pubDate || new Date().toISOString());
         
-        const { error } = await supabase.from('events').insert({
-            title: analysis.title,
-            description: analysis.description,
-            date: item.date,
-            location_name: analysis.location_name,
-            latitude: analysis.lat,
-            longitude: analysis.lon,
-            source_url: item.url,
-            source_name: item.source,
-            category: analysis.category,
-            severity: analysis.severity,
-            // PostGIS point format: POINT(lon lat)
-            coordinates: `POINT(${analysis.lon} ${analysis.lat})`
-        });
+        if (analysis) {
+            console.log(`✅ Event detected: ${analysis.title}`);
+            
+            // Check for potential duplicates (simple check by source_url or title similarity could act here)
+            // For now, we trust Supabase constraints or just insert.
+            
+            const { error } = await supabase.from('events').insert({
+                title: analysis.title,
+                description: analysis.description,
+                date: item.pubDate ? new Date(item.pubDate).toISOString() : new Date().toISOString(),
+                location_name: analysis.location_name,
+                latitude: analysis.lat,
+                longitude: analysis.lon,
+                source_url: item.link,
+                source_name: item.source?.title || "Google News",
+                category: analysis.category,
+                severity: analysis.severity,
+                // PostGIS point format: POINT(lon lat)
+                coordinates: `POINT(${analysis.lon} ${analysis.lat})`
+            });
 
-        if (error) {
-            console.error('❌ Error inserting event:', error);
+            if (error) {
+                console.error('❌ Error inserting event:', error);
+            } else {
+                console.log('💾 Event saved to Supabase DB');
+            }
         } else {
-            console.log('💾 Event saved to Supabase DB');
+            console.log('   (Skipped: Irrelevant or no event detected)');
         }
-    }
+      }
   }
   console.log('🏁 Ingestion complete.');
 }
