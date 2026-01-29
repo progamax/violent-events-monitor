@@ -53,9 +53,7 @@ const schemaDescription = `
   "description": "Brief description of what happened",
   "category": "One of: Emeute, Agression, Manifestation, Autre",
   "severity": number (1-5),
-  "location_name": "City and specific place",
-  "lat": number (latitude),
-  "lon": number (longitude)
+  "location_name": "City and specific place (e.g. 'Nanterre, Pablo Picasso', 'Marseille, Vieux-Port')",
 }
 `;
 
@@ -78,6 +76,7 @@ async function analyzeWithGemini(text: string, sourceDate: string) {
 
       If the text is about a trial regarding a past riot, return NULL.
       If the text is about repairing a building burnt last year, return NULL.
+      If the location is generic (e.g. "France", "Banlieues"), return NULL. I need a specific City.
       
       Return the result strictly as a JSON object matching this schema:
       ${schemaDescription}
@@ -116,6 +115,34 @@ async function analyzeWithGemini(text: string, sourceDate: string) {
   }
 }
 
+async function geocodeLocation(locationName: string): Promise<{ lat: number, lon: number } | null> {
+    try {
+        const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(locationName + ", France")}&format=json&limit=1`;
+        const response = await fetch(url, {
+            headers: {
+                'User-Agent': 'ViolentEventsMonitor/1.0 (contact@example.com)'
+            }
+        });
+
+        if (!response.ok) {
+           throw new Error(`Nominatim API Error: ${response.status} ${response.statusText}`);
+        }
+
+        const data = await response.json();
+        
+        if (data && data.length > 0) {
+            return {
+                lat: parseFloat(data[0].lat),
+                lon: parseFloat(data[0].lon)
+            };
+        }
+        return null;
+    } catch (error) {
+        console.error(`❌ Geocoding error for "${locationName}":`, error);
+        return null;
+    }
+}
+
 async function runIngestion() {
   console.log('🚀 Starting ingestion pipeline with Real RSS & Gemini...');
 
@@ -130,9 +157,22 @@ async function runIngestion() {
         const textToAnalyze = `${item.title}. ${item.contentSnippet || item.content || ''}`;
         const analysis = await analyzeWithGemini(textToAnalyze, item.pubDate || new Date().toISOString());
         
+        // Add a small delay regarding Nominatim usage policy (1 request per second max recommended)
+        await new Promise(resolve => setTimeout(resolve, 1000));
+
         if (analysis) {
-            console.log(`✅ Event detected: ${analysis.title}`);
+            console.log(`✅ Event detected: ${analysis.title} @ ${analysis.location_name}`);
             
+            // Geocode the location
+            const coords = await geocodeLocation(analysis.location_name);
+            
+            if (!coords) {
+                console.warn(`⚠️ Could not geocode location: ${analysis.location_name}. Skipping.`);
+                continue;
+            }
+
+            console.log(`📍 Geocoded: ${analysis.location_name} -> [${coords.lat}, ${coords.lon}]`);
+
             // Check for potential duplicates (simple check by source_url or title similarity could act here)
             // For now, we trust Supabase constraints or just insert.
             
@@ -141,14 +181,14 @@ async function runIngestion() {
                 description: analysis.description,
                 date: item.pubDate ? new Date(item.pubDate).toISOString() : new Date().toISOString(),
                 location_name: analysis.location_name,
-                latitude: analysis.lat,
-                longitude: analysis.lon,
+                latitude: coords.lat,
+                longitude: coords.lon,
                 source_url: item.link,
                 source_name: item.source?.title || "Google News",
                 category: analysis.category,
                 severity: analysis.severity,
                 // PostGIS point format: POINT(lon lat)
-                coordinates: `POINT(${analysis.lon} ${analysis.lat})`
+                coordinates: `POINT(${coords.lon} ${coords.lat})`
             });
 
             if (error) {
