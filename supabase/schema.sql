@@ -31,4 +31,32 @@ create policy "Public events are viewable by everyone"
 -- Policy: Allow authenticated insert (service role or admin)
 create policy "Service role can insert events"
   on public.events for insert
-  with check (true);
+  
+-- Enable pg_net for HTTP requests
+create extension if not exists pg_net;
+
+-- Enable pg_cron for scheduling
+create extension if not exists pg_cron;
+
+-- Enable Supabase Vault for secret storage
+create extension if not exists vault with schema vault;
+
+-- INSTRUCTIONS TO SET SECRETS (Run these once in your SQL Editor):
+-- insert into vault.secrets (name, secret) values ('edge_function_url', 'https://<project-ref>.supabase.co/functions/v1/ingest-events');
+-- insert into vault.secrets (name, secret) values ('edge_function_anon_key', '<your-anon-key>');
+select vault.create_secret('https://ygddvnfrahadyxbylwvj.supabase.co/functions/v1/ingest-events', 'ingest_function_url');
+-- Schedule the ingestion function to run every day at 20:00 using Vault secrets
+select cron.schedule(
+  'ingest-daily-20h',
+  '0 20 * * *',
+  $$
+  select
+    net.http_post(
+        url:=(select decrypted_secret from vault.decrypted_secrets where name = 'ingest_function_url' limit 1),
+        headers:=jsonb_build_object(
+            'Content-Type', 'application/json',
+            'Authorization', 'Bearer ' || (select decrypted_secret from vault.decrypted_secrets where name = 'publishable_key' limit 1)
+        )
+    ) as request_id;
+  $$
+);

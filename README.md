@@ -55,6 +55,25 @@ Ce script génère des évènements fictifs (Mock) et les insère en base de don
 npx tsx scripts/ingest.ts
 ```
 
+### 5. Automatisation avec Supabase Edge Functions
+
+Pour exécuter le script dans le cloud :
+
+1.  Définissez les variables d'environnement secrètes :
+    ```bash
+    supabase secrets set VITE_SUPABASE_URL=votre_url SUPABASE_SERVICE_KEY=votre_service_key GEMINI_API_KEY=votre_api_key
+    ```
+2.  Déployez la fonction :
+    ```bash
+    supabase functions deploy ingest-events --no-verify-jwt
+    ```
+3.  **Planifier l'exécution (Cron) avec Vault** :
+    Allez dans `supabase/schema.sql`.
+    *   Exécutez la création des extensions (`pg_net`, `pg_cron`, `vault`).
+    *   **Important** : Exécutez les commandes `insert into vault.secrets` en remplaçant `<project-ref>` et `<your-anon-key>` par vos vraies valeurs.
+    *   Exécutez la commande `cron.schedule`.
+    Ceci permet de ne pas écrire vos clés en dur dans le job Cron.
+
 ## 🚢 Déploiement
 
 ### Vercel
